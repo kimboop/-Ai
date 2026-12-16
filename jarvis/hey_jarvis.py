@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 YES_SIR_WAV = os.path.join(HERE, "yes_sir.wav")
 SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기대
 CHUNK = 1280                 # 80ms 단위로 모델에 넣음
-THRESHOLD = 0.7              # 이 점수 이상이면 '헤이 자비스'로 판단 (높을수록 덜 민감)
+THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단 (낮을수록 잘 반응, 높을수록 덜 반응)
 COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
 
 
