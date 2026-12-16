@@ -27,9 +27,10 @@ CLAUDE_CWD = os.path.join(os.path.expanduser("~"), ".jarvis")
 
 # 녹음 설정 (블록 1개 = 80ms)
 START_TIMEOUT_SEC = 6.0      # 이 시간 안에 말을 시작하지 않으면 취소
-END_SILENCE_SEC = 1.2        # 말이 끝나고 이만큼 조용하면 녹음 끝
+END_SILENCE_SEC = 0.8        # 말이 끝나고 이만큼 조용하면 녹음 끝 (짧을수록 빨리 넘어감)
 MAX_RECORD_SEC = 15.0        # 최대 녹음 길이
-MIN_SPEECH_LEVEL = 200       # 이보다 작은 소리는 말로 보지 않음 (int16 RMS)
+MIN_SPEECH_LEVEL = 120       # 이보다 작은 소리는 말로 보지 않음 (int16 RMS, 작은 목소리도 잡히게)
+GAIN = 1.0                   # hey_jarvis.py 가 settings.json 의 마이크 증폭 값을 넣어 준다
 
 
 def log(msg):
@@ -98,7 +99,7 @@ def record_command(stream, rate, block):
     started, silent_for, t = False, 0.0, 0.0
     while t < MAX_RECORD_SEC:
         audio, _ = stream.read(block)
-        audio = audio[:, 0].copy()
+        audio = audio[:, 0].astype(np.float32) * GAIN
         t += sec_per_block
         level = _rms(audio)
         if len(noise) < 4:                       # 처음 0.3초로 주변 소음 크기 측정
@@ -117,7 +118,7 @@ def record_command(stream, rate, block):
             break
     if not chunks:
         return None
-    audio = np.concatenate(chunks).astype(np.float32)
+    audio = np.clip(np.concatenate(chunks), -32768, 32767).astype(np.float32)
     if rate != 16000:
         g = gcd(16000, rate)
         audio = resample_poly(audio, 16000 // g, rate // g)
@@ -134,7 +135,8 @@ def load_whisper_async():
     def _load():
         try:
             from faster_whisper import WhisperModel
-            _whisper["model"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            _whisper["model"] = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
+                                             cpu_threads=os.cpu_count() or 4)
         except Exception as e:
             _whisper["error"] = e
         finally:
@@ -148,7 +150,8 @@ def transcribe(audio16k):
     _whisper_ready.wait()
     if _whisper["model"] is None:
         raise RuntimeError(f"음성 인식 모델을 못 불러옴: {_whisper['error']}")
-    segments, _ = _whisper["model"].transcribe(audio16k, language="ko", beam_size=5, vad_filter=True)
+    segments, _ = _whisper["model"].transcribe(audio16k, language="ko", beam_size=1,
+                                                   vad_filter=True, condition_on_previous_text=False)
     return " ".join(s.text.strip() for s in segments).strip()
 
 
@@ -228,9 +231,6 @@ def ask_claude(question):
     claude = find_claude()
     if not claude:
         return None, "claude 명령이 없습니다. autostart_on_windows.bat 을 다시 실행해 설치해 주세요."
-    if not is_logged_in(claude):
-        open_login(claude, wait=False)
-        return None, "Claude 로그인이 필요합니다. 열린 창에서 로그인한 뒤 다시 불러 주세요."
     os.makedirs(CLAUDE_CWD, exist_ok=True)
     cmd = [claude, "-p",
            "--append-system-prompt", SYSTEM_PROMPT,
@@ -244,6 +244,9 @@ def ask_claude(question):
     except subprocess.TimeoutExpired:
         return None, "Claude 응답이 너무 오래 걸려 취소했습니다."
     answer = (r.stdout or "").strip()
+    if r.returncode != 0 and not is_logged_in(claude):
+        open_login(claude, wait=False)
+        return None, "Claude 로그인이 필요합니다. 열린 창에서 로그인한 뒤 다시 불러 주세요."
     if r.returncode != 0 or not answer:
         err = (r.stderr or r.stdout or "").strip().splitlines()
         return None, f"Claude 오류: {err[-1] if err else r.returncode}"
@@ -258,19 +261,22 @@ def handle_wake(stream, rate, block):
         POPUP.show("자비스", "말씀을 못 들었어요. 다시 불러 주세요.", 5)
         return
     POPUP.show("✍ 받아 적는 중", "")
+    t0 = time.time()
     try:
         question = transcribe(audio)
     except Exception as e:
         POPUP.show("자비스 오류", str(e), 10)
         return
+    t1 = time.time()
     if not question:
         POPUP.show("자비스", "말씀을 알아듣지 못했어요. 다시 불러 주세요.", 5)
         return
     POPUP.show("🤔 생각 중", f"Q. {question}")
-    t0 = time.time()
     answer, err = ask_claude(question)
+    t2 = time.time()
+    timing = f"받아쓰기 {t1 - t0:.1f}초 · 답 {t2 - t1:.1f}초"
+    log(f"(걸린 시간: {timing}, 녹음 길이 {len(audio) / 16000:.1f}초)")
     if err:
         POPUP.show("자비스", f"Q. {question}\n\n{err}", 15)
         return
-    log(f"(응답 {time.time() - t0:.1f}초)")
-    POPUP.show("💬 자비스", f"Q. {question}\n\nA. {answer}", 25)
+    POPUP.show(f"💬 자비스  ({timing})", f"Q. {question}\n\nA. {answer}", 25)
