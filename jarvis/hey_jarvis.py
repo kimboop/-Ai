@@ -167,6 +167,15 @@ def set_gain(value):
     return True
 
 
+def set_control(state):
+    save_setting("control", state)
+    if state == "on":
+        print("화면 조작을 켰습니다. '헤이 자비스, 크롬 열어 줘'처럼 말하면 직접 조작합니다.")
+    else:
+        print("화면 조작을 껐습니다. 질문에 답만 합니다.")
+    return True
+
+
 def set_hud(where):
     save_setting("hud", where)
     place = "화면 가운데에 크게" if where == "center" else "화면 오른쪽 아래에 작게"
@@ -431,6 +440,8 @@ def main():
                    help="마이크 소리 키우기 저장 (켜져 있는 자비스에도 바로 적용). 예: --set-gain 3")
     p.add_argument("--set-hud", choices=["center", "corner"],
                    help="그래픽 위치: center = 화면 가운데 크게, corner = 오른쪽 아래 작게")
+    p.add_argument("--set-control", choices=["on", "off"],
+                   help="화면 조작 켜기/끄기 (on = 말로 앱 열기·입력·클릭 등, off = 답만)")
     p.add_argument("--setup", action="store_true",
                    help="Claude 설치·로그인 확인 + 음성 인식 모델 내려받기 (처음 한 번)")
     p.add_argument("--no-assistant", action="store_true",
@@ -451,8 +462,10 @@ def main():
     if args.mic_test:
         mic_test()
         return
-    if args.set_threshold is not None or args.set_gain is not None or args.set_hud:
+    if args.set_threshold is not None or args.set_gain is not None or args.set_hud or args.set_control:
         ok = True
+        if args.set_control:
+            ok = set_control(args.set_control) and ok
         if args.set_hud:
             ok = set_hud(args.set_hud) and ok
         if args.set_threshold is not None:

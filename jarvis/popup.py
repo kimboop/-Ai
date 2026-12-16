@@ -35,6 +35,7 @@ MODES = {
     "listen":     ("#4fd8ff", 1.0, "LISTENING"),
     "transcribe": ("#a98bff", 2.2, "TRANSCRIBING"),
     "think":      ("#ffb23e", 3.8, "CONCENTRATING"),
+    "act":        ("#ff6ad5", 3.0, "EXECUTING"),
     "answer":     ("#3fe6a8", 0.7, "COMMUNING"),
     "error":      ("#ff5454", 0.5, "DISRUPTED"),
 }
@@ -104,6 +105,46 @@ if sys.platform == "win32":
         root.attributes("-transparentcolor", CHROMA)
     except tk.TclError:
         pass
+
+
+
+def no_focus():
+    """Windows: 자비스 창이 키보드 포커스를 뺏지 않게 한다 (입력·단축키가 원래 창으로 가도록)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hwnd = u.GetParent(root.winfo_id()) or root.winfo_id()
+        GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW = -20, 0x08000000, 0x00000080
+        u.SetWindowLongW(hwnd, GWL_EXSTYLE, u.GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+    except Exception:
+        pass
+
+
+def foreground():
+    """지금 사용자가 쓰고 있는 창 (Windows 전용)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+    except Exception:
+        return None
+
+
+def give_back_focus(prev):
+    """자비스 창이 나타나며 포커스를 가져갔다면 원래 창에 돌려준다."""
+    if not prev:
+        return
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        if u.GetForegroundWindow() != prev:
+            u.SetForegroundWindow(prev)
+    except Exception:
+        pass
+
 
 canvas = tk.Canvas(root, bg=CHROMA, highlightthickness=0)
 canvas.pack(fill="both", expand=True)
@@ -389,13 +430,17 @@ def apply_message(m):
 
     relayout_window()
 
+    prev = foreground()
     if not S["visible"]:
         S["alpha"] = 0.0
         set_alpha(0.0)
+        no_focus()
         root.deiconify()
         S["visible"] = True
 
+    no_focus()
     root.lift()
+    give_back_focus(prev)
     S["fade_to"] = 0.96
 
     if S["hide_job"]:
@@ -413,7 +458,11 @@ def tick():
             if m is None:
                 root.destroy()
                 return
-            if set(m) == {"level"}:
+            if m.get("cmd") == "hide_now":
+                # 스크린샷·클릭 전에 바로 숨김 (다음 메시지가 오면 다시 나타남)
+                root.withdraw()
+                S["visible"], S["alpha"], S["fade_to"] = False, 0.0, 0.0
+            elif set(m) == {"level"}:
                 S["target_level"] = max(S["target_level"], float(m["level"]))
             else:
                 apply_message(m)

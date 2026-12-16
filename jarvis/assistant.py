@@ -72,7 +72,7 @@ class Popup:
 
     def show(self, title, body="", seconds=0, mode="answer"):
         """seconds=0 이면 다음 메시지가 올 때까지 계속 표시.
-        mode: wake / listen / transcribe / think / answer / error (그래픽 색과 움직임이 바뀜)"""
+        mode: wake / listen / transcribe / think / act / answer / error (그래픽 색과 움직임이 바뀜)"""
         log(f"[{title}] {body}".rstrip())
         self._send({"title": title, "body": body, "seconds": seconds, "mode": mode})
 
@@ -80,6 +80,10 @@ class Popup:
         """말하는 동안 목소리 크기(0~1)를 보내 그래픽이 목소리에 맞춰 움직이게 한다."""
         if self.proc and self.proc.poll() is None:
             self._send({"level": round(max(0.0, min(1.0, value)), 3)})
+
+    def hide_now(self):
+        """그래픽을 즉시 숨긴다 (스크린샷·클릭 전에)."""
+        self._send({"cmd": "hide_now"})
 
     def start(self):
         """처음 부를 때 늦지 않게 그래픽 창 프로그램을 미리 띄워 둔다."""
@@ -241,30 +245,102 @@ def setup():
     return True
 
 
-def ask_claude(question):
+def run_claude(prompt, system, allow_read=False):
+    """claude -p 를 한 번 실행해 (출력 글, 오류 메시지) 를 돌려준다."""
     claude = find_claude()
     if not claude:
         return None, "claude 명령이 없습니다. autostart_on_windows.bat 을 다시 실행해 설치해 주세요."
     os.makedirs(CLAUDE_CWD, exist_ok=True)
     cmd = [claude, "-p",
-           "--append-system-prompt", SYSTEM_PROMPT,
+           "--append-system-prompt", system,
            "--output-format", "text",
            "--no-session-persistence",
-           "--strict-mcp-config",          # 사용자 MCP 서버를 띄우지 않아 빠르게
-           "--disallowedTools", "*"]       # 도구 없이 대답만 (질문은 표준입력으로 전달)
+           "--strict-mcp-config"]          # 사용자 MCP 서버를 띄우지 않아 빠르게
+    if allow_read:                         # 스크린샷 보기용: 파일 읽기만 허용
+        cmd += ["--allowedTools", "Read", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit",
+                "WebFetch", "WebSearch", "Task"]
+    else:
+        cmd += ["--disallowedTools", "*"]   # 도구 없이 대답만
     try:
-        r = subprocess.run(cmd, input=question, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=120, cwd=CLAUDE_CWD, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         return None, "Claude 응답이 너무 오래 걸려 취소했습니다."
-    answer = (r.stdout or "").strip()
+    out = (r.stdout or "").strip()
     if r.returncode != 0 and not is_logged_in(claude):
         open_login(claude, wait=False)
         return None, "Claude 로그인이 필요합니다. 열린 창에서 로그인한 뒤 다시 불러 주세요."
-    if r.returncode != 0 or not answer:
+    if r.returncode != 0 or not out:
         err = (r.stderr or r.stdout or "").strip().splitlines()
         return None, f"Claude 오류: {err[-1] if err else r.returncode}"
-    return answer, None
+    return out, None
+
+
+def ask_claude(question):
+    """화면 조작 없이 질문에만 짧게 답한다."""
+    return run_claude(question, SYSTEM_PROMPT)
+
+
+def control_enabled():
+    """settings.json 의 control 값 (기본: 켜짐)."""
+    try:
+        with open(os.path.join(HERE, "settings.json"), encoding="utf-8") as f:
+            return json.load(f).get("control", "on") != "off"
+    except Exception:
+        return True
+
+
+def plan(request, done, shot):
+    """Claude에게 '무엇을 말하고 어떤 행동을 할지'를 JSON으로 받는다. (say, actions, 오류)"""
+    import control
+    lines = [f"사용자 요청: {request}"]
+    if done:
+        lines.append("지금까지 한 일: " + " / ".join(done))
+    if shot:
+        path, w, h = shot
+        lines.append(f"방금 찍은 화면 스크린샷 파일: {path} (크기 {w}x{h}). Read 도구로 열어 보고, "
+                     "클릭 좌표는 이 이미지 기준으로 정해라. 이어서 할 행동을 JSON으로 답해라.")
+    out, err = run_claude("\n".join(lines), control.GUIDE, allow_read=bool(shot))
+    if err:
+        return None, [], err
+    try:
+        data = json.loads(out[out.index("{"):out.rindex("}") + 1])
+    except Exception:
+        return out, [], None              # JSON이 아니면 그냥 답으로 보여 준다
+    acts = data.get("actions") or []
+    return str(data.get("say", "")).strip(), acts if isinstance(acts, list) else [], None
+
+
+MAX_LOOKS = 3                              # 화면을 다시 보고 이어서 하는 횟수 제한
+
+
+def run_control(question):
+    """요청을 행동으로 옮긴다. 화면을 봐야 하면 스크린샷을 찍어 최대 MAX_LOOKS 번 이어서 판단한다."""
+    import control
+    done, shot, scale, say = [], None, None, ""
+    for _ in range(MAX_LOOKS + 1):
+        say, actions, err = plan(question, done, shot)
+        if err:
+            return None, done, err
+        if not actions:
+            break
+        POPUP.show("🖱 실행 중", say, mode="act")
+        if any(isinstance(a, dict) and a.get("do") in ("click", "look") for a in actions):
+            POPUP.hide_now()               # 화면 가운데 그래픽이 클릭·캡처를 가리지 않게
+            time.sleep(0.35)
+        new, want_look = control.execute(actions, scale)
+        done += new
+        log("(실행: " + " / ".join(new) + ")")
+        if not want_look:
+            break
+        path = os.path.join(CLAUDE_CWD, "screen.png")
+        try:
+            w, h, scale = control.screenshot(path)
+        except Exception as e:
+            return say, done, f"화면을 캡처하지 못했어요: {e}"
+        shot = (path, w, h)
+        POPUP.show("👁 화면 보는 중", f"Q. {question}", mode="think")
+    return say, done, None
 
 
 # ---------------------------------------------------------------- 전체 흐름
@@ -291,11 +367,19 @@ def handle_wake(stream, rate, block):
         POPUP.show("자비스", "말씀을 알아듣지 못했어요. 다시 불러 주세요.", 5, mode="error")
         return
     POPUP.show("🤔 생각 중", f"Q. {question}", mode="think")
-    answer, err = ask_claude(question)
+    done = []
+    if control_enabled():
+        try:
+            answer, done, err = run_control(question)
+        except Exception as e:
+            answer, err = None, f"화면 조작 중 오류: {e}"
+    else:
+        answer, err = ask_claude(question)
     t2 = time.time()
     timing = f"받아쓰기 {t1 - t0:.1f}초 · 답 {t2 - t1:.1f}초"
     log(f"(걸린 시간: {timing}, 녹음 길이 {len(audio) / 16000:.1f}초)")
+    did = ("\n\n✔ " + "\n✔ ".join(done)) if done else ""
     if err:
-        POPUP.show("자비스", f"Q. {question}\n\n{err}", 15, mode="error")
+        POPUP.show("자비스", f"Q. {question}\n\n{err}{did}", 15, mode="error")
         return
-    POPUP.show(f"💬 자비스  ({timing})", f"Q. {question}\n\nA. {answer}", 25, mode="answer")
+    POPUP.show(f"💬 자비스  ({timing})", f"Q. {question}\n\nA. {answer}{did}", 25, mode="answer")

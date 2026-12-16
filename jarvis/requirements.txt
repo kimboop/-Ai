@@ -10,3 +10,6 @@ soundfile
 pyttsx3
 edge-tts
 faster-whisper
+pyautogui
+pyperclip
+pillow
