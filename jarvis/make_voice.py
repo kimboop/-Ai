@@ -92,7 +92,11 @@ def main():
                 play(tmp)
             except Exception as e:
                 print(f"   (이 목소리는 지금 못 만듭니다: {e})")
-        choice = input("\n마음에 드는 번호를 입력하고 Enter (그냥 Enter = 1번): ").strip() or "1"
+        while True:
+            choice = input(f"\n마음에 드는 번호(1~{len(names)})만 입력하고 Enter (그냥 Enter = 1번): ").strip() or "1"
+            if choice.isdigit() and 1 <= int(choice) <= len(names):
+                break
+            print(f"숫자 1~{len(names)} 중 하나만 입력해 주세요. (다른 명령어는 이 단계가 끝난 뒤에 입력하세요)")
         args.voice = names[int(choice) - 1]
 
     print(f"'{args.text}' 를 {args.voice} 목소리로 만드는 중...")
