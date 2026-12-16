@@ -106,7 +106,8 @@ python make_voice.py --samples
 
 ## 화면 그래픽 (자비스 HUD)
 
-'헤이 자비스'라고 부르면 화면 오른쪽 아래에 움직이는 원형 그래픽이 펼쳐집니다.
+'헤이 자비스'라고 부르면 화면 가운데에 움직이는 원형 그래픽이 크게 펼쳐집니다.
+- 위치 바꾸기: `python hey_jarvis.py --set-hud corner` (오른쪽 아래 작게) / `--set-hud center` (가운데 크게, 기본값). 다음에 부를 때부터 적용됩니다.
 - 파란색 LISTENING: 듣는 중입니다. 말하면 가운데 빛과 양옆 막대가 목소리에 맞춰 움직입니다.
 - 보라색 TRANSCRIBING: 받아 적는 중입니다.
 - 주황색 THINKING: Claude가 생각하는 중입니다. 고리가 빠르게 돕니다.

@@ -10,14 +10,18 @@
 """
 import json
 import math
+import os
 import queue
 import sys
 import threading
 import time
 import tkinter as tk
 
-WIDTH = 420
-HUD_H = 205
+BASE_W, BASE_H = 420, 205      # 크기 1배일 때 창 너비와 그래픽 높이
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+LAYOUTS = {"center": 1.7, "corner": 1.0}   # 위치별 크기 배율
+WIDTH, HUD_H, Z, WHERE = BASE_W, BASE_H, 1.0, "corner"
+LAID_OUT = [False]
 FPS_MS = 33                      # 약 30프레임
 BG = "#0b1018"
 FONT = "Malgun Gothic" if sys.platform == "win32" else "Noto Sans CJK KR"
@@ -65,10 +69,31 @@ root.configure(bg=BG)
 
 canvas = tk.Canvas(root, width=WIDTH, height=HUD_H, bg=BG, highlightthickness=0)
 canvas.pack()
-title = tk.Label(root, font=(FONT, 11, "bold"), fg="#9fb3c8", bg=BG, anchor="w", padx=16)
+title = tk.Label(root, fg="#9fb3c8", bg=BG, anchor="w")
 title.pack(fill="x")
-body = tk.Label(root, font=(FONT, 11), fg="#eef3f8", bg=BG, justify="left", anchor="w",
-                wraplength=WIDTH - 32, padx=16, pady=10)
+body = tk.Label(root, fg="#eef3f8", bg=BG, justify="left", anchor="w")
+
+
+def apply_layout():
+    """settings.json 의 hud 값(center 기본 / corner)에 맞춰 크기를 정한다. 부를 때마다 다시 읽는다."""
+    global WIDTH, HUD_H, Z, WHERE
+    where = "center"
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            where = json.load(f).get("hud", "center")
+    except Exception:
+        pass
+    if where not in LAYOUTS:
+        where = "center"
+    if where == WHERE and LAID_OUT[0]:
+        return
+    LAID_OUT[0] = True
+    WHERE, Z = where, LAYOUTS[where]
+    WIDTH, HUD_H = int(BASE_W * Z), int(BASE_H * Z)
+    pad = int(16 * Z)
+    canvas.config(width=WIDTH, height=HUD_H)
+    title.config(font=(FONT, int(11 * Z), "bold"), padx=pad)
+    body.config(font=(FONT, int(11 * Z)), padx=pad, pady=int(10 * Z), wraplength=WIDTH - 2 * pad)
 
 S = {
     "mode": "listen", "color": MODES["listen"][0], "speed": 1.0,
@@ -96,8 +121,11 @@ for w in (root, canvas, title, body):
 def place():
     root.update_idletasks()
     h = root.winfo_reqheight()
-    x = root.winfo_screenwidth() - WIDTH - 24
-    y = root.winfo_screenheight() - h - 72   # 작업 표시줄 위
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    if WHERE == "center":
+        x, y = (sw - WIDTH) // 2, max(20, (sh - h) // 2 - 40)
+    else:
+        x, y = sw - WIDTH - 24, sh - h - 72   # 작업 표시줄 위
     root.geometry(f"{WIDTH}x{h}+{x}+{y}")
 
 
@@ -111,7 +139,8 @@ def draw():
     color, mode = S["color"], S["mode"]
     # 처음 뜰 때 작은 원에서 튀어나오듯 커진다
     grow = min(1.0, (now - S["born"]) / 0.45)
-    scale = 0.35 + 0.65 * (1 - (1 - grow) ** 3)
+    scale = (0.35 + 0.65 * (1 - (1 - grow) ** 3)) * Z
+    w1, w2, w3 = max(1, round(Z)), max(2, round(2 * Z)), max(3, round(3 * Z))
     S["level"] += (S["target_level"] - S["level"]) * 0.35
     S["target_level"] *= 0.85              # 새 소리가 안 오면 서서히 가라앉음
     S["angle"] = (S["angle"] + S["speed"] * 2.2) % 360
@@ -119,7 +148,7 @@ def draw():
     pulse = 0.5 + 0.5 * math.sin(now * (6 if mode == "think" else 2.5))
 
     canvas.delete("all")
-    cx, cy = WIDTH / 2, 92
+    cx, cy = WIDTH / 2, 92 * Z
 
     # 바깥 눈금 고리: 밝은 부분이 원을 따라 돈다
     n = 72
@@ -131,19 +160,19 @@ def draw():
         rr = r2 + (4 * scale if i % 6 == 0 else 0)
         canvas.create_line(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang),
                            cx + rr * math.cos(ang), cy + rr * math.sin(ang),
-                           fill=mix(BG, color, 0.12 + 0.75 * d ** 4), width=1)
+                           fill=mix(BG, color, 0.12 + 0.75 * d ** 4), width=w1)
 
     # 서로 반대로 도는 고리 두 개
     for k in range(3):
-        arc(cx, cy, 68 * scale, a + k * 120, 78, mix(BG, color, 0.9), 3)
+        arc(cx, cy, 68 * scale, a + k * 120, 78, mix(BG, color, 0.9), w3)
     for k in range(2):
-        arc(cx, cy, 57 * scale, -a * 1.4 + k * 180 + 20, 130, mix(BG, color, 0.45), 2)
+        arc(cx, cy, 57 * scale, -a * 1.4 + k * 180 + 20, 130, mix(BG, color, 0.45), w2)
     # 받아쓰기·생각 중에는 안쪽 고리가 빠르게 돈다
     if mode in ("think", "transcribe"):
         for k in range(8):
-            arc(cx, cy, 47 * scale, a * 3 + k * 45, 22, mix(BG, color, 0.8), 2)
+            arc(cx, cy, 47 * scale, a * 3 + k * 45, 22, mix(BG, color, 0.8), w2)
     else:
-        arc(cx, cy, 47 * scale, 0, 359.9, mix(BG, color, 0.18), 1)
+        arc(cx, cy, 47 * scale, 0, 359.9, mix(BG, color, 0.18), w1)
 
     # 가운데 빛: 목소리 크기와 숨쉬기에 맞춰 커졌다 작아진다
     core = (16 + 14 * lv + 3 * pulse) * scale
@@ -165,10 +194,10 @@ def draw():
         for i, v in enumerate(reversed(S["levels"])):
             x = cx + side * (102 + i * 7) * scale
             h = (3 + 34 * v * (1 - i / 16)) * scale
-            canvas.create_line(x, cy - h, x, cy + h, fill=mix(BG, color, 0.75 - i * 0.04), width=3)
+            canvas.create_line(x, cy - h, x, cy + h, fill=mix(BG, color, 0.75 - i * 0.04), width=w3)
 
     canvas.create_text(cx, cy + 102 * scale, text=MODES[mode][2],
-                       fill=mix(BG, color, 0.9 * grow), font=(MONO, 10, "bold"))
+                       fill=mix(BG, color, 0.9 * grow), font=(MONO, int(10 * Z), "bold"))
 
 
 def apply_message(m):
@@ -178,6 +207,7 @@ def apply_message(m):
     color, speed, _ = MODES[mode]
     if not S["visible"] or mode == "wake":
         S["born"] = time.time()
+        apply_layout()
     S["mode"], S["color"], S["speed"] = mode, color, speed
     title.config(text=m.get("title", ""), fg=mix(BG, color, 0.85))
     text = m.get("body", "")
