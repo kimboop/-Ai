@@ -177,6 +177,43 @@ def mic_test(seconds=4):
         print("어느 마이크에서도 소리가 안 들어왔습니다. 마이크 권한(README '마이크 권한 켜기')을 확인하세요.")
 
 
+def diagnose():
+    """원인 파악용 정보를 한 번에 출력한다 (개인정보·파일 내용은 출력하지 않음)."""
+    print(f"OS: {platform.system()} {platform.release()} / Python {platform.python_version()}")
+    rel = platform.release().lower()
+    if "microsoft" in rel or "wsl" in rel:
+        print("!! WSL(리눅스 가상 환경)에서 실행 중 → 마이크가 안 잡힙니다. Windows의 PowerShell/명령 프롬프트에서 실행하세요.")
+    try:
+        import sounddevice as sd
+    except Exception as e:
+        print(f"!! sounddevice 불러오기 실패: {e}")
+        return
+    try:
+        print("오디오 방식:", ", ".join(h["name"] for h in sd.query_hostapis()))
+        print(f"기본 입력 장치 번호: {sd.default.device[0]}")
+        print("입력 장치 목록:")
+        for i, d in enumerate(sd.query_devices()):
+            if d["max_input_channels"] > 0:
+                print("  " + device_label(sd, i, d))
+    except Exception as e:
+        print(f"!! 장치 목록을 못 읽음: {e}")
+        return
+    print("\n기본 마이크로 3초 녹음합니다. 지금 말해 보세요...", flush=True)
+    try:
+        stream, rate, block = open_input_stream(sd, None)
+        chunks, end = [], time.time() + 3
+        with stream:
+            while time.time() < end:
+                a, overflow = stream.read(block)
+                chunks.append(a[:, 0].copy())
+        a = np.concatenate(chunks)
+        print(f"녹음 {rate}Hz, 최고 음량 {int(np.abs(a).max())}, 0이 아닌 샘플 비율 {np.count_nonzero(a) / len(a):.0%}")
+        if not np.any(a):
+            print("!! 완전한 0(무음) → OS가 마이크를 막고 있을 가능성이 큽니다 (README '마이크 권한 켜기').")
+    except Exception as e:
+        print(f"!! 기본 마이크 열기 실패: {e}")
+
+
 def run_test_file(model, path):
     import soundfile as sf
     audio, sr = sf.read(path, dtype="int16")
@@ -201,6 +238,7 @@ def main():
     p.add_argument("--list-devices", action="store_true", help="마이크 목록 보기")
     p.add_argument("--device", type=int, default=None,
                    help="쓸 마이크 번호 (--list-devices로 확인)")
+    p.add_argument("--diagnose", action="store_true", help="문제 원인 파악용 정보 출력")
     p.add_argument("--mic-test", action="store_true",
                    help="모든 마이크를 차례로 시험해 소리가 들어오는 번호 찾기")
     p.add_argument("--quiet", action="store_true", help="음량/점수 표시 끄기")
@@ -211,6 +249,9 @@ def main():
         for i, d in enumerate(sd.query_devices()):
             if d["max_input_channels"] > 0:
                 print(device_label(sd, i, d))
+        return
+    if args.diagnose:
+        diagnose()
         return
     if args.mic_test:
         mic_test()
