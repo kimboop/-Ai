@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 YES_SIR_WAV = os.path.join(HERE, "yes_sir.wav")
 SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기대
 CHUNK = 1280                 # 80ms 단위로 모델에 넣음
-THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단
+THRESHOLD = 0.7              # 이 점수 이상이면 '헤이 자비스'로 판단 (높을수록 덜 민감)
 COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
 
 
@@ -117,7 +117,10 @@ def run_test_file(model, path):
 def main():
     p = argparse.ArgumentParser(description="헤이 자비스 → Yes, sir")
     p.add_argument("--test", metavar="WAV", help="마이크 대신 이 WAV 파일로 테스트")
+    p.add_argument("--threshold", type=float, default=THRESHOLD,
+                   help=f"감지 기준 점수 0~1 (기본 {THRESHOLD}, 높을수록 덜 민감)")
     args = p.parse_args()
+    globals()["THRESHOLD"] = args.threshold
     model = load_model()
     if args.test:
         sys.exit(0 if run_test_file(model, args.test) else 1)
