@@ -4,6 +4,13 @@
 `yes_sir.wav`가 없으면 컴퓨터 기본 영어 목소리로 "Yes, sir"라고 말합니다.
 웨이크워드 인식은 openWakeWord의 기본 제공 `hey_jarvis` 모델을 씁니다(처음 실행 때 자동 다운로드).
 
+## 가장 쉬운 방법 (더블클릭)
+
+1. 파이썬이 없으면 https://www.python.org/downloads/ 에서 설치 (Windows는 첫 화면의 **"Add python.exe to PATH" 체크**).
+2. 이 폴더를 내려받기: https://github.com/kimboop/-Ai/archive/refs/heads/claude/great-bardeen-amgkep.zip → 압축 풀기 → 안의 `jarvis` 폴더 열기.
+3. **Windows**: `run_windows.bat` 더블클릭 / **Mac**: `run_mac.command`를 마우스 오른쪽 클릭 → "열기".
+4. 마이크 찾기 단계에서 장치 이름이 뜰 때마다 말하고, 마지막에 나온 추천 번호를 입력 → "Hey Jarvis"라고 부르기.
+
 ## 설치 (내 컴퓨터, 마이크 필요)
 
 ```bash
