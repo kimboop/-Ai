@@ -26,6 +26,7 @@ COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
 GAIN = 1.0                   # 마이크 소리 키우기 배율 (작게 들어오는 블루투스 마이크용, settings.json)
 SETTINGS_FILE = os.path.join(HERE, "settings.json")  # 켜져 있는 자비스가 2초마다 확인해 바로 반영
 ON_WAKE = None               # 'Yes, sir' 다음에 할 일 (assistant.handle_wake). None이면 대답만.
+ON_DETECT = None             # 알아들은 즉시 할 일 (화면 그래픽 띄우기)
 
 
 def load_model():
@@ -179,6 +180,11 @@ def detect(model, chunk, state):
     if score >= THRESHOLD and now - state["last"] > COOLDOWN_SEC:
         state["last"] = now
         print(f"\n[감지] 헤이 자비스! (점수 {score:.2f}) → Yes, sir")
+        if ON_DETECT:
+            try:
+                ON_DETECT()
+            except Exception:
+                pass
         speak_yes_sir()
         model.reset()
         return True
@@ -453,11 +459,13 @@ def main():
         print("자비스가 이미 실행 중입니다 (백그라운드 포함). 하나만 실행됩니다.")
         sys.exit(0)
     if not args.no_assistant:
-        global ON_WAKE
+        global ON_WAKE, ON_DETECT
         try:
             import assistant
             assistant.load_whisper_async()       # 첫 질문이 느리지 않게 미리 불러 두기
+            assistant.POPUP.start()              # 그래픽 창 프로그램도 미리 준비
             ON_WAKE = assistant.handle_wake
+            ON_DETECT = assistant.on_detect
             print("질문 모드: 'Yes, sir' 다음에 질문하면 Claude가 짧게 답해 화면에 보여 줍니다.")
         except Exception as e:
             print(f"(질문 모드를 켤 수 없어 'Yes, sir'만 합니다: {e})")

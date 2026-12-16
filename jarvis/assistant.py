@@ -60,17 +60,30 @@ class Popup:
             self.proc = None
             return False
 
-    def show(self, title, body="", seconds=0):
-        """seconds=0 이면 다음 메시지가 올 때까지 계속 표시."""
-        log(f"[{title}] {body}".rstrip())
+    def _send(self, data):
         if not self._ensure():
             return
         try:
-            line = json.dumps({"title": title, "body": body, "seconds": seconds}, ensure_ascii=False)
+            line = json.dumps(data, ensure_ascii=False)
             self.proc.stdin.write((line + "\n").encode("utf-8"))
             self.proc.stdin.flush()
         except Exception:
             self.proc = None
+
+    def show(self, title, body="", seconds=0, mode="answer"):
+        """seconds=0 이면 다음 메시지가 올 때까지 계속 표시.
+        mode: wake / listen / transcribe / think / answer / error (그래픽 색과 움직임이 바뀜)"""
+        log(f"[{title}] {body}".rstrip())
+        self._send({"title": title, "body": body, "seconds": seconds, "mode": mode})
+
+    def level(self, value):
+        """말하는 동안 목소리 크기(0~1)를 보내 그래픽이 목소리에 맞춰 움직이게 한다."""
+        if self.proc and self.proc.poll() is None:
+            self._send({"level": round(max(0.0, min(1.0, value)), 3)})
+
+    def start(self):
+        """처음 부를 때 늦지 않게 그래픽 창 프로그램을 미리 띄워 둔다."""
+        self._ensure()
 
 
 POPUP = Popup()
@@ -102,6 +115,7 @@ def record_command(stream, rate, block):
         audio = audio[:, 0].astype(np.float32) * GAIN
         t += sec_per_block
         level = _rms(audio)
+        POPUP.level(level / 2500.0)
         if len(noise) < 4:                       # 처음 0.3초로 주변 소음 크기 측정
             noise.append(level)
         threshold = max(MIN_SPEECH_LEVEL, 3.0 * float(np.median(noise)))
@@ -254,29 +268,34 @@ def ask_claude(question):
 
 
 # ---------------------------------------------------------------- 전체 흐름
+def on_detect():
+    """'헤이 자비스'를 알아들은 순간: 'Yes, sir'와 동시에 그래픽이 펼쳐진다."""
+    POPUP.show("자비스", "", mode="wake")
+
+
 def handle_wake(stream, rate, block):
-    POPUP.show("🎙 말씀하세요", "질문을 말해 주세요...")
+    POPUP.show("🎙 말씀하세요", "질문을 말해 주세요...", mode="listen")
     audio = record_command(stream, rate, block)
     if audio is None:
-        POPUP.show("자비스", "말씀을 못 들었어요. 다시 불러 주세요.", 5)
+        POPUP.show("자비스", "말씀을 못 들었어요. 다시 불러 주세요.", 5, mode="error")
         return
-    POPUP.show("✍ 받아 적는 중", "")
+    POPUP.show("✍ 받아 적는 중", "", mode="transcribe")
     t0 = time.time()
     try:
         question = transcribe(audio)
     except Exception as e:
-        POPUP.show("자비스 오류", str(e), 10)
+        POPUP.show("자비스 오류", str(e), 10, mode="error")
         return
     t1 = time.time()
     if not question:
-        POPUP.show("자비스", "말씀을 알아듣지 못했어요. 다시 불러 주세요.", 5)
+        POPUP.show("자비스", "말씀을 알아듣지 못했어요. 다시 불러 주세요.", 5, mode="error")
         return
-    POPUP.show("🤔 생각 중", f"Q. {question}")
+    POPUP.show("🤔 생각 중", f"Q. {question}", mode="think")
     answer, err = ask_claude(question)
     t2 = time.time()
     timing = f"받아쓰기 {t1 - t0:.1f}초 · 답 {t2 - t1:.1f}초"
     log(f"(걸린 시간: {timing}, 녹음 길이 {len(audio) / 16000:.1f}초)")
     if err:
-        POPUP.show("자비스", f"Q. {question}\n\n{err}", 15)
+        POPUP.show("자비스", f"Q. {question}\n\n{err}", 15, mode="error")
         return
-    POPUP.show(f"💬 자비스  ({timing})", f"Q. {question}\n\nA. {answer}", 25)
+    POPUP.show(f"💬 자비스  ({timing})", f"Q. {question}\n\nA. {answer}", 25, mode="answer")
