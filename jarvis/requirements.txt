@@ -1,0 +1,10 @@
+openwakeword==0.6.0   # Linux에서 tflite 오류 나면: pip install --no-deps openwakeword==0.6.0
+onnxruntime
+scipy
+scikit-learn
+tqdm
+requests
+numpy
+sounddevice
+soundfile
+pyttsx3

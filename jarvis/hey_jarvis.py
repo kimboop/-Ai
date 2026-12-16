@@ -1,0 +1,136 @@
+"""'헤이 자비스' 웨이크워드 → 'Yes, sir' 응답 프로그램 (openWakeWord 사용).
+
+사용법:
+    python hey_jarvis.py                 # 마이크로 계속 듣기 (Ctrl+C로 종료)
+    python hey_jarvis.py --test some.wav # 마이크 대신 WAV 파일로 테스트
+
+응답 소리: 이 파일과 같은 폴더의 yes_sir.wav 를 재생한다.
+없으면 컴퓨터 기본 영어 TTS 음성으로 "Yes, sir" 라고 말한다.
+"""
+import argparse
+import os
+import platform
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+YES_SIR_WAV = os.path.join(HERE, "yes_sir.wav")
+SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기대
+CHUNK = 1280                 # 80ms 단위로 모델에 넣음
+THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단
+COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
+
+
+def load_model():
+    import openwakeword
+    from openwakeword.model import Model
+    from openwakeword.utils import download_models
+
+    model_dir = os.path.join(os.path.dirname(openwakeword.__file__), "resources", "models")
+    if not os.path.exists(os.path.join(model_dir, "hey_jarvis_v0.1.onnx")):
+        print("hey_jarvis 모델 내려받는 중...")
+        download_models(model_names=["hey_jarvis"])
+    # onnx는 Windows/Mac/Linux 어디서나 설치가 쉬워서 onnx 백엔드를 쓴다
+    return Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+
+
+def speak_yes_sir():
+    """yes_sir.wav 재생, 없으면 기본 영어 TTS."""
+    if os.path.exists(YES_SIR_WAV):
+        try:
+            import sounddevice as sd
+            import soundfile as sf
+            data, sr = sf.read(YES_SIR_WAV, dtype="float32")
+            sd.play(data, sr)
+            sd.wait()
+            return
+        except Exception as e:  # 오디오 장치 없음 등
+            print(f"(wav 재생 실패: {e} → TTS로 대체)")
+    try:
+        import pyttsx3
+        engine = pyttsx3.init()
+        for v in engine.getProperty("voices"):  # 영어 목소리 우선 선택
+            langs = " ".join(str(x) for x in (getattr(v, "languages", []) or []))
+            if "en" in (v.id + v.name + langs).lower():
+                engine.setProperty("voice", v.id)
+                break
+        engine.say("Yes, sir")
+        engine.runAndWait()
+        return
+    except Exception as e:
+        print(f"(pyttsx3 실패: {e} → OS 기본 명령 시도)")
+    system = platform.system()
+    cmds = {
+        "Darwin": ["say", "Yes, sir"],
+        "Windows": ["powershell", "-Command",
+                    "Add-Type -AssemblyName System.Speech;"
+                    "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('Yes, sir')"],
+    }.get(system, ["espeak", "Yes, sir"])
+    try:
+        subprocess.run(cmds, check=False)
+    except FileNotFoundError:
+        print("Yes, sir  (소리를 낼 TTS가 없어 글자로만 출력)")
+
+
+def detect(model, chunk, state):
+    score = model.predict(chunk)["hey_jarvis"]
+    now = time.time()
+    if score >= THRESHOLD and now - state["last"] > COOLDOWN_SEC:
+        state["last"] = now
+        print(f"[감지] 헤이 자비스! (점수 {score:.2f}) → Yes, sir")
+        speak_yes_sir()
+        model.reset()
+        return True
+    return False
+
+
+def run_microphone(model):
+    import sounddevice as sd
+    state = {"last": 0.0}
+    print("듣는 중... '헤이 자비스'라고 불러 보세요. (종료: Ctrl+C)")
+    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                        blocksize=CHUNK) as stream:
+        while True:
+            audio, _ = stream.read(CHUNK)
+            detect(model, audio[:, 0], state)
+
+
+def run_test_file(model, path):
+    import soundfile as sf
+    audio, sr = sf.read(path, dtype="int16")
+    if audio.ndim > 1:
+        audio = audio[:, 0]
+    if sr != SAMPLE_RATE:
+        from scipy.signal import resample_poly
+        audio = resample_poly(audio, SAMPLE_RATE, sr).astype(np.int16)
+    audio = np.concatenate([audio, np.zeros(SAMPLE_RATE, dtype=np.int16)])
+    state = {"last": 0.0}
+    hits = sum(detect(model, audio[i:i + CHUNK], state)
+               for i in range(0, len(audio) - CHUNK + 1, CHUNK))
+    print(f"테스트 끝: 감지 {hits}회")
+    return hits
+
+
+def main():
+    p = argparse.ArgumentParser(description="헤이 자비스 → Yes, sir")
+    p.add_argument("--test", metavar="WAV", help="마이크 대신 이 WAV 파일로 테스트")
+    args = p.parse_args()
+    model = load_model()
+    if args.test:
+        sys.exit(0 if run_test_file(model, args.test) else 1)
+    try:
+        run_microphone(model)
+    except KeyboardInterrupt:
+        print("\n종료합니다.")
+    except Exception as e:  # 마이크 없음 / 권한 거부 등
+        print(f"마이크를 열 수 없습니다: {e}\n"
+              "→ 마이크 연결과 OS 마이크 권한을 확인하세요. "
+              "마이크 없이 확인하려면: python hey_jarvis.py --test 파일.wav")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
