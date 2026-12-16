@@ -43,9 +43,16 @@ python hey_jarvis.py
 python make_voice.py --samples
 ```
 
-추천 목소리 5개(영국 남성 집사 느낌 등)를 차례로 들려주고, 고른 목소리로 `yes_sir.wav`를 만듭니다.
+추천 목소리 9개(가장 자연스러운 Multilingual 목소리 포함)를 차례로 들려주고, 고른 목소리로 `yes_sir.wav`를 만듭니다.
 켜 둔 자비스는 다음 대답부터 바로 이 목소리를 씁니다. 원래 목소리로 돌리려면 `yes_sir.wav`를 지우세요.
 (Microsoft 신경망 음성을 써서 인터넷 연결이 필요합니다. 블루투스 이어폰 마이크를 쓰는 동안은 통화 음질로 들립니다.)
+
+### 가장 자연스러운 목소리: 일레븐랩스(ElevenLabs)
+
+1. https://elevenlabs.io 가입 → **Text to Speech**.
+2. 목소리 고르기: **Voice Library**에서 `butler`, `British`, `deep` 등으로 검색해 마음에 드는 목소리를 추가.
+3. 문장 칸에 `Yes, sir.` 입력 → 생성 → 들어 보고 마음에 들면 **다운로드(mp3)**.
+4. 받은 파일 이름을 `yes_sir.mp3`로 바꿔 이 `jarvis` 폴더에 넣기. (같은 폴더에 `yes_sir.wav`가 있으면 그게 먼저 쓰이니 지우세요.)
 
 ## 항상 켜 두기 (Windows, 컴퓨터 켜면 자동 실행)
 

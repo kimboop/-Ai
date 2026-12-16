@@ -17,7 +17,8 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-YES_SIR_WAV = os.path.join(HERE, "yes_sir.wav")
+# 대답 소리 파일: 앞에 있는 것부터 찾는다 (일레븐랩스에서 받은 mp3도 그대로 사용 가능)
+YES_SIR_FILES = [os.path.join(HERE, n) for n in ("yes_sir.wav", "yes_sir.mp3")]
 SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기대
 CHUNK = 1280                 # 80ms 단위로 모델에 넣음
 THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단 (낮을수록 잘 반응, 높을수록 덜 반응)
@@ -61,12 +62,13 @@ def pick_english_voice(voices):
 
 
 def speak_yes_sir():
-    """yes_sir.wav 재생, 없으면 기본 영어 TTS."""
-    if os.path.exists(YES_SIR_WAV):
+    """yes_sir.wav(또는 .mp3) 재생, 없으면 기본 영어 TTS."""
+    path = next((f for f in YES_SIR_FILES if os.path.exists(f)), None)
+    if path:
         try:
             import sounddevice as sd
             import soundfile as sf
-            data, sr = sf.read(YES_SIR_WAV, dtype="float32")
+            data, sr = sf.read(path, dtype="float32")
             sd.play(data, sr)
             sd.wait()
             return
