@@ -76,26 +76,59 @@ def speak_yes_sir():
 
 
 def detect(model, chunk, state):
-    score = model.predict(chunk)["hey_jarvis"]
+    score = float(model.predict(chunk)["hey_jarvis"])
+    state["peak"] = max(state.get("peak", 0.0), score)
     now = time.time()
     if score >= THRESHOLD and now - state["last"] > COOLDOWN_SEC:
         state["last"] = now
-        print(f"[감지] 헤이 자비스! (점수 {score:.2f}) → Yes, sir")
+        print(f"\n[감지] 헤이 자비스! (점수 {score:.2f}) → Yes, sir")
         speak_yes_sir()
         model.reset()
         return True
     return False
 
 
-def run_microphone(model):
+def open_input_stream(sd, device):
+    """16kHz로 열어 보고, 마이크가 지원 안 하면 장치 기본 속도로 열어 16kHz로 변환한다."""
+    try:
+        sd.check_input_settings(device=device, samplerate=SAMPLE_RATE,
+                                channels=1, dtype="int16")
+        rate = SAMPLE_RATE
+    except Exception:
+        rate = int(sd.query_devices(device, "input")["default_samplerate"])
+    block = int(CHUNK * rate / SAMPLE_RATE)
+    stream = sd.InputStream(device=device, samplerate=rate, channels=1,
+                            dtype="int16", blocksize=block)
+    return stream, rate, block
+
+
+def run_microphone(model, device=None, show_meter=True):
     import sounddevice as sd
-    state = {"last": 0.0}
-    print("듣는 중... '헤이 자비스'라고 불러 보세요. (종료: Ctrl+C)")
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                        blocksize=CHUNK) as stream:
+    from scipy.signal import resample_poly
+    from math import gcd
+
+    info = sd.query_devices(device, "input")
+    stream, rate, block = open_input_stream(sd, device)
+    g = gcd(SAMPLE_RATE, rate)
+    print(f"마이크: {info['name']} ({rate}Hz)")
+    print("듣는 중... 'Hey Jarvis'라고 불러 보세요. (종료: Ctrl+C)")
+    if show_meter:
+        print(f"아래 줄: 음량(말할 때 막대가 차야 정상) / 최고점수({THRESHOLD:.2f} 넘으면 대답)")
+    state = {"last": 0.0, "peak": 0.0}
+    level, last_print = 0, time.time()
+    with stream:
         while True:
-            audio, _ = stream.read(CHUNK)
-            detect(model, audio[:, 0], state)
+            audio, _ = stream.read(block)
+            audio = audio[:, 0]
+            level = max(level, int(np.abs(audio).max()))
+            if rate != SAMPLE_RATE:
+                audio = resample_poly(audio.astype(np.float32), SAMPLE_RATE // g, rate // g)
+                audio = np.clip(audio, -32768, 32767).astype(np.int16)
+            detect(model, audio[:CHUNK], state)
+            if show_meter and time.time() - last_print > 0.5:
+                bar = "#" * min(20, level * 20 // 8000)
+                print(f"\r음량 [{bar:<20}] 최고점수 {state['peak']:.2f}   ", end="", flush=True)
+                level, state["peak"], last_print = 0, 0.0, time.time()
 
 
 def run_test_file(model, path):
@@ -119,13 +152,23 @@ def main():
     p.add_argument("--test", metavar="WAV", help="마이크 대신 이 WAV 파일로 테스트")
     p.add_argument("--threshold", type=float, default=THRESHOLD,
                    help=f"감지 기준 점수 0~1 (기본 {THRESHOLD}, 높을수록 덜 민감)")
+    p.add_argument("--list-devices", action="store_true", help="마이크 목록 보기")
+    p.add_argument("--device", type=int, default=None,
+                   help="쓸 마이크 번호 (--list-devices로 확인)")
+    p.add_argument("--quiet", action="store_true", help="음량/점수 표시 끄기")
     args = p.parse_args()
     globals()["THRESHOLD"] = args.threshold
+    if args.list_devices:
+        import sounddevice as sd
+        for i, d in enumerate(sd.query_devices()):
+            if d["max_input_channels"] > 0:
+                print(f"{i}: {d['name']}")
+        return
     model = load_model()
     if args.test:
         sys.exit(0 if run_test_file(model, args.test) else 1)
     try:
-        run_microphone(model)
+        run_microphone(model, args.device, not args.quiet)
     except KeyboardInterrupt:
         print("\n종료합니다.")
     except Exception as e:  # 마이크 없음 / 권한 거부 등
