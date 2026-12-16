@@ -116,11 +116,17 @@ def run_microphone(model, device=None, show_meter=True):
         print(f"아래 줄: 음량(말할 때 막대가 차야 정상) / 최고점수({THRESHOLD:.2f} 넘으면 대답)")
     state = {"last": 0.0, "peak": 0.0}
     level, last_print = 0, time.time()
+    started, heard, warned = time.time(), False, False
     with stream:
         while True:
             audio, _ = stream.read(block)
             audio = audio[:, 0]
             level = max(level, int(np.abs(audio).max()))
+            heard = heard or level >= 300
+            if not heard and not warned and time.time() - started > 8:
+                warned = True
+                print("\n[주의] 8초 동안 소리가 거의 안 들어옵니다. "
+                      "Ctrl+C로 끄고 'python hey_jarvis.py --mic-test'로 마이크를 찾아보세요.")
             if rate != SAMPLE_RATE:
                 audio = resample_poly(audio.astype(np.float32), SAMPLE_RATE // g, rate // g)
                 audio = np.clip(audio, -32768, 32767).astype(np.int16)
@@ -129,6 +135,34 @@ def run_microphone(model, device=None, show_meter=True):
                 bar = "#" * min(20, level * 20 // 8000)
                 print(f"\r음량 [{bar:<20}] 최고점수 {state['peak']:.2f}   ", end="", flush=True)
                 level, state["peak"], last_print = 0, 0.0, time.time()
+
+
+def mic_test(seconds=3):
+    """모든 마이크를 하나씩 열어 소리가 들어오는지 확인하고, 제일 잘 들리는 번호를 알려 준다."""
+    import sounddevice as sd
+    results = []
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_input_channels"] <= 0:
+            continue
+        print(f"\n[{i}] {d['name']} — 지금 {seconds}초 동안 아무 말이나 해 보세요...", flush=True)
+        try:
+            stream, rate, block = open_input_stream(sd, i)
+            peak, end = 0, time.time() + seconds
+            with stream:
+                while time.time() < end:
+                    audio, _ = stream.read(block)
+                    peak = max(peak, int(np.abs(audio).max()))
+            print(f"    최고 음량 {peak}" + ("  (소리 안 들어옴)" if peak < 300 else "  ← 소리 들어옴"))
+            results.append((peak, i, d["name"]))
+        except Exception as e:
+            print(f"    열 수 없음: {e}")
+    good = [r for r in results if r[0] >= 300]
+    print()
+    if good:
+        peak, i, name = max(good)
+        print(f"추천 마이크: {i}번 ({name})\n실행: python hey_jarvis.py --device {i}")
+    else:
+        print("어느 마이크에서도 소리가 안 들어왔습니다. 마이크 권한(README '마이크 권한 켜기')을 확인하세요.")
 
 
 def run_test_file(model, path):
@@ -155,6 +189,8 @@ def main():
     p.add_argument("--list-devices", action="store_true", help="마이크 목록 보기")
     p.add_argument("--device", type=int, default=None,
                    help="쓸 마이크 번호 (--list-devices로 확인)")
+    p.add_argument("--mic-test", action="store_true",
+                   help="모든 마이크를 차례로 시험해 소리가 들어오는 번호 찾기")
     p.add_argument("--quiet", action="store_true", help="음량/점수 표시 끄기")
     args = p.parse_args()
     globals()["THRESHOLD"] = args.threshold
@@ -163,6 +199,9 @@ def main():
         for i, d in enumerate(sd.query_devices()):
             if d["max_input_channels"] > 0:
                 print(f"{i}: {d['name']}")
+        return
+    if args.mic_test:
+        mic_test()
         return
     model = load_model()
     if args.test:
