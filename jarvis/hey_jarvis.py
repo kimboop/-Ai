@@ -37,6 +37,29 @@ def load_model():
     return Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
 
 
+def pick_english_voice(voices):
+    """영어 목소리 id를 고른다. Windows 목소리 id 경로의 'Tokens' 같은 글자에
+    'en'이 들어 있어 한국어 목소리가 잘못 뽑히지 않도록, 이름/언어 코드로만 판단한다."""
+    def lang_codes(v):
+        out = []
+        for x in (getattr(v, "languages", None) or []):
+            if isinstance(x, bytes):
+                x = x.decode("ascii", "ignore")
+            out.append(str(x).strip("\x05 ").lower())
+        return out
+    for v in voices:  # 1순위: 이름에 English (Windows: "Microsoft Zira Desktop - English (United States)")
+        if "english" in (v.name or "").lower():
+            return v.id
+    for v in voices:  # 2순위: 언어 코드 en / en-us / en_US
+        if any(c == "en" or c.startswith(("en-", "en_")) for c in lang_codes(v)):
+            return v.id
+    for v in voices:  # 3순위: id에 en-us / en_us / en-gb 같은 지역 코드
+        vid = (v.id or "").lower()
+        if any(k in vid for k in ("en-us", "en_us", "en-gb", "en_gb", "enus", "engb")):
+            return v.id
+    return None
+
+
 def speak_yes_sir():
     """yes_sir.wav 재생, 없으면 기본 영어 TTS."""
     if os.path.exists(YES_SIR_WAV):
@@ -52,11 +75,10 @@ def speak_yes_sir():
     try:
         import pyttsx3
         engine = pyttsx3.init()
-        for v in engine.getProperty("voices"):  # 영어 목소리 우선 선택
-            langs = " ".join(str(x) for x in (getattr(v, "languages", []) or []))
-            if "en" in (v.id + v.name + langs).lower():
-                engine.setProperty("voice", v.id)
-                break
+        voice = pick_english_voice(engine.getProperty("voices"))
+        if voice:
+            engine.setProperty("voice", voice)
+        engine.setProperty("rate", 165)  # 기본(200)은 너무 빨라 어색함
         engine.say("Yes, sir")
         engine.runAndWait()
         return
