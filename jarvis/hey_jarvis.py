@@ -137,14 +137,26 @@ def run_microphone(model, device=None, show_meter=True):
                 level, state["peak"], last_print = 0, 0.0, time.time()
 
 
-def mic_test(seconds=3):
+BT_WORDS = ("hands-free", "handsfree", "headset", "bluetooth", "airpods", "buds", "핸즈프리", "헤드셋")
+
+
+def device_label(sd, i, d):
+    try:
+        api = sd.query_hostapis(d["hostapi"])["name"]
+    except Exception:
+        api = ""
+    bt = "  [블루투스 이어폰 마이크로 보임]" if any(w in d["name"].lower() for w in BT_WORDS) else ""
+    return f"{i}: {d['name']}" + (f" ({api})" if api else "") + bt
+
+
+def mic_test(seconds=4):
     """모든 마이크를 하나씩 열어 소리가 들어오는지 확인하고, 제일 잘 들리는 번호를 알려 준다."""
     import sounddevice as sd
     results = []
     for i, d in enumerate(sd.query_devices()):
         if d["max_input_channels"] <= 0:
             continue
-        print(f"\n[{i}] {d['name']} — 지금 {seconds}초 동안 아무 말이나 해 보세요...", flush=True)
+        print(f"\n[{device_label(sd, i, d)}] — 지금 {seconds}초 동안 아무 말이나 해 보세요...", flush=True)
         try:
             stream, rate, block = open_input_stream(sd, i)
             peak, end = 0, time.time() + seconds
@@ -198,7 +210,7 @@ def main():
         import sounddevice as sd
         for i, d in enumerate(sd.query_devices()):
             if d["max_input_channels"] > 0:
-                print(f"{i}: {d['name']}")
+                print(device_label(sd, i, d))
         return
     if args.mic_test:
         mic_test()
