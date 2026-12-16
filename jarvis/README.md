@@ -35,6 +35,7 @@ python hey_jarvis.py
 
 - 내 목소리 파일을 쓰려면 `yes_sir.wav`를 이 폴더에 넣으세요.
 - 민감도 조절: 기본 감지 기준은 0.5입니다. 불러도 잘 못 알아들으면 내리고(예: `--threshold 0.4`), 엉뚱한 소리에 자주 반응하면 올리세요(예: `--threshold 0.7`).
+- 켜 둔 채로 바로 바꾸기: `python hey_jarvis.py --set-threshold 0.4` → 켜져 있는 자비스(백그라운드 포함)에 2초 안에 적용되고, 다음에 켤 때도 유지됩니다.
 - 마이크 없이 테스트: `python hey_jarvis.py --test 녹음파일.wav`
 
 ## 질문하기 (Claude가 대답)

@@ -23,6 +23,7 @@ SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기�
 CHUNK = 1280                 # 80ms 단위로 모델에 넣음
 THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단 (낮을수록 잘 반응, 높을수록 덜 반응)
 COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
+SETTINGS_FILE = os.path.join(HERE, "settings.json")  # 켜져 있는 자비스가 2초마다 확인해 바로 반영
 ON_WAKE = None               # 'Yes, sir' 다음에 할 일 (assistant.handle_wake). None이면 대답만.
 
 
@@ -100,6 +101,39 @@ def speak_yes_sir():
         print("Yes, sir  (소리를 낼 TTS가 없어 글자로만 출력)")
 
 
+def apply_settings(state):
+    """settings.json 이 바뀌었으면 감지 기준을 바로 바꾼다 (자비스를 껐다 켤 필요 없음)."""
+    global THRESHOLD
+    try:
+        mtime = os.path.getmtime(SETTINGS_FILE)
+    except OSError:
+        return
+    if mtime == state.get("settings_mtime"):
+        return
+    state["settings_mtime"] = mtime
+    try:
+        import json
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            value = float(json.load(f)["threshold"])
+        if 0 < value < 1 and value != THRESHOLD:
+            THRESHOLD = value
+            print(f"\n[설정] 감지 기준을 {THRESHOLD:.2f}(으)로 바꿨습니다.")
+    except Exception as e:
+        print(f"\n(settings.json 읽기 실패: {e})")
+
+
+def set_threshold(value):
+    import json
+    if not 0 < value < 1:
+        print("기준은 0과 1 사이 숫자로 정해 주세요. (예: 0.4)")
+        return False
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"threshold": value}, f)
+    print(f"감지 기준을 {value:.2f}(으)로 저장했습니다. 켜져 있는 자비스에 2초 안에 적용됩니다.")
+    print("숫자가 낮을수록 잘 대답하고(엉뚱한 반응도 늘 수 있음), 높을수록 확실할 때만 대답합니다.")
+    return True
+
+
 def detect(model, chunk, state):
     score = float(model.predict(chunk)["hey_jarvis"])
     state["peak"] = max(state.get("peak", 0.0), score)
@@ -155,6 +189,9 @@ def run_microphone(model, device=None, show_meter=True):
             if rate != SAMPLE_RATE:
                 audio = resample_poly(audio.astype(np.float32), SAMPLE_RATE // g, rate // g)
                 audio = np.clip(audio, -32768, 32767).astype(np.int16)
+            if time.time() - state.get("settings_checked", 0) > 2:
+                state["settings_checked"] = time.time()
+                apply_settings(state)
             if detect(model, audio[:CHUNK], state) and ON_WAKE:
                 try:
                     ON_WAKE(stream, rate, block)   # 질문 녹음 → 받아쓰기 → Claude → 화면 표시
@@ -336,6 +373,8 @@ def main():
                    help="모든 마이크를 차례로 시험해 소리가 들어오는 번호 찾기")
     p.add_argument("--device-name", default=None,
                    help="마이크 이름 일부로 고르기 (예: Hands-Free). 블루투스 재연결로 번호가 바뀌어도 찾음")
+    p.add_argument("--set-threshold", type=float, metavar="숫자",
+                   help="감지 기준 저장 (켜져 있는 자비스에도 바로 적용). 예: --set-threshold 0.4")
     p.add_argument("--setup", action="store_true",
                    help="Claude 설치·로그인 확인 + 음성 인식 모델 내려받기 (처음 한 번)")
     p.add_argument("--no-assistant", action="store_true",
@@ -356,6 +395,8 @@ def main():
     if args.mic_test:
         mic_test()
         return
+    if args.set_threshold is not None:
+        sys.exit(0 if set_threshold(args.set_threshold) else 1)
     if args.setup:
         import assistant
         sys.exit(0 if assistant.setup() else 1)
