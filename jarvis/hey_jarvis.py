@@ -252,6 +252,68 @@ def run_test_file(model, path):
     return hits
 
 
+def setup_log_if_no_console():
+    """창 없이(pythonw) 실행되면 print가 갈 곳이 없으므로 jarvis.log 파일에 기록한다."""
+    if sys.stdout is None or sys.stderr is None:
+        log = open(os.path.join(HERE, "jarvis.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
+        print(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} 자비스 시작 ---")
+
+
+_LOCK = None
+
+
+def single_instance_lock(port=47321):
+    """두 개가 동시에 떠서 'Yes, sir'를 두 번 하지 않도록, 로컬 포트를 잠금처럼 쓴다."""
+    import socket
+    global _LOCK
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        return False
+    _LOCK = s
+    return True
+
+
+def resolve_device(sd, device, device_name):
+    """--device-name이 있으면 이름에 그 글자가 든 첫 입력 장치 번호를, 없으면 --device를 쓴다."""
+    if not device_name:
+        return device
+    key = device_name.lower()
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_input_channels"] > 0 and key in d["name"].lower():
+            return i
+    print(f"'{device_name}' 마이크를 못 찾아 기본 마이크를 씁니다.")
+    return None
+
+
+def listen_forever(model, device, device_name, show_meter):
+    """마이크가 끊겨도(블루투스 꺼짐 등) 꺼지지 않고 5초마다 다시 연결을 시도한다."""
+    import sounddevice as sd
+    last_err = None
+    while True:
+        try:
+            dev = resolve_device(sd, device, device_name)
+            run_microphone(model, dev, show_meter)
+        except KeyboardInterrupt:
+            print("\n종료합니다.")
+            return
+        except Exception as e:  # 마이크 없음 / 권한 거부 / 블루투스 끊김
+            if str(e) != last_err:
+                print(f"\n마이크를 쓸 수 없습니다: {e}\n"
+                      "→ 5초마다 다시 시도합니다. 이어폰 연결과 마이크 권한을 확인하세요. (끄기: Ctrl+C)")
+                last_err = str(e)
+            time.sleep(5)
+            try:  # 장치 목록 새로 읽기 (블루투스 재연결 반영)
+                sd._terminate()
+                sd._initialize()
+            except Exception:
+                pass
+            model.reset()
+
+
 def main():
     p = argparse.ArgumentParser(description="헤이 자비스 → Yes, sir")
     p.add_argument("--test", metavar="WAV", help="마이크 대신 이 WAV 파일로 테스트")
@@ -263,9 +325,12 @@ def main():
     p.add_argument("--diagnose", action="store_true", help="문제 원인 파악용 정보 출력")
     p.add_argument("--mic-test", action="store_true",
                    help="모든 마이크를 차례로 시험해 소리가 들어오는 번호 찾기")
+    p.add_argument("--device-name", default=None,
+                   help="마이크 이름 일부로 고르기 (예: Hands-Free). 블루투스 재연결로 번호가 바뀌어도 찾음")
     p.add_argument("--quiet", action="store_true", help="음량/점수 표시 끄기")
     args = p.parse_args()
     globals()["THRESHOLD"] = args.threshold
+    setup_log_if_no_console()
     if args.list_devices:
         import sounddevice as sd
         for i, d in enumerate(sd.query_devices()):
@@ -281,16 +346,10 @@ def main():
     model = load_model()
     if args.test:
         sys.exit(0 if run_test_file(model, args.test) else 1)
-    try:
-        run_microphone(model, args.device, not args.quiet)
-    except KeyboardInterrupt:
-        print("\n종료합니다.")
-    except Exception as e:  # 마이크 없음 / 권한 거부 등
-        print(f"마이크를 열 수 없습니다: {e}\n"
-              "→ 마이크 연결과 OS 마이크 권한을 확인하세요. "
-              "마이크 없이 확인하려면: python hey_jarvis.py --test 파일.wav")
-        sys.exit(1)
-
+    if not single_instance_lock():
+        print("자비스가 이미 실행 중입니다 (백그라운드 포함). 하나만 실행됩니다.")
+        sys.exit(0)
+    listen_forever(model, args.device, args.device_name, not args.quiet)
 
 if __name__ == "__main__":
     main()
