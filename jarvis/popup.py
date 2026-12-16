@@ -1,49 +1,54 @@
-"""자비스 화면 표시: 오른쪽 아래에 뜨는 움직이는 원형 HUD + 질문/답 글.
+"""자비스 HUD: 신비롭고 고대 마법진과 미래 기술이 융합된 비주얼 인터페이스.
+(디자인·모션: Gemini가 설계, Claude가 검수·수정)
 
-표준입력으로 한 줄씩 JSON을 받는다.
+표준입력(stdin) JSON 프로토콜:
   {"title": ..., "body": ..., "seconds": n, "mode": "wake|listen|transcribe|think|answer|error"}
-      → 그 상태의 그래픽과 글로 바꿔 보여 준다. seconds 가 0이면 다음 메시지까지 계속,
-        그 외에는 n초 뒤 천천히 사라진다.
-  {"level": 0~1}
-      → 지금 들리는 목소리 크기. 말하는 동안 가운데 빛과 막대가 목소리에 맞춰 움직인다.
-창을 클릭하면 숨겨진다. 부모(자비스)가 끝나 표준입력이 닫히면 같이 종료한다.
+  {"level": 0.0 ~ 1.0}  (음성 입력 레벨)
+클릭 시 숨김, stdin 종료 시 프로그램 종료.
 """
 import json
 import math
 import os
 import queue
+import random
 import sys
 import threading
 import time
 import tkinter as tk
 
-BASE_W, BASE_H = 420, 205      # 크기 1배일 때 창 너비와 그래픽 높이
+# 기본 설정 및 상수
+BASE_W = 440
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
-LAYOUTS = {"center": 1.7, "corner": 1.0}   # 위치별 크기 배율
-WIDTH, HUD_H, Z, WHERE = BASE_W, BASE_H, 1.0, "corner"
-LAID_OUT = [False]
-FPS_MS = 33                      # 약 30프레임
-BG = "#0b1018"
+LAYOUTS = {"center": 1.7, "corner": 1.0}
+FPS_MS = 33
 FONT = "Malgun Gothic" if sys.platform == "win32" else "Noto Sans CJK KR"
 MONO = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
 
-# 상태별 색, 회전 속도, 가운데 아래 글자
+# 투명 윈도우 키 및 심연 배경색 (Chroma-Key)
+CHROMA = "#010306"
+PORTAL_BG = "#080d16"
+PANEL_BG = "#0b111c"
+
+# 상태별 테마 색상, 회전 계수, 표기 텍스트
 MODES = {
-    "wake":       ("#4fd8ff", 2.5, "YES, SIR"),
+    "wake":       ("#4fd8ff", 2.0, "AWAKENING"),
     "listen":     ("#4fd8ff", 1.0, "LISTENING"),
-    "transcribe": ("#a98bff", 2.0, "TRANSCRIBING"),
-    "think":      ("#ffb23e", 4.0, "THINKING"),
-    "answer":     ("#3fe6a8", 0.6, "RESPONSE"),
-    "error":      ("#ff5f5f", 0.4, "ERROR"),
+    "transcribe": ("#a98bff", 2.2, "TRANSCRIBING"),
+    "think":      ("#ffb23e", 3.8, "CONCENTRATING"),
+    "answer":     ("#3fe6a8", 0.7, "COMMUNING"),
+    "error":      ("#ff5454", 0.5, "DISRUPTED"),
 }
 
 msgs = queue.Queue()
 
 
 def reader():
+    """표준입력으로부터 JSON 패킷을 비동기로 수신."""
     for raw in sys.stdin.buffer:
         try:
-            msgs.put(json.loads(raw.decode("utf-8")))
+            line = raw.decode("utf-8").strip()
+            if line:
+                msgs.put(json.loads(line))
         except Exception:
             pass
     msgs.put(None)
@@ -54,176 +59,345 @@ def hex2rgb(h):
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def mix(a, b, t):
-    """색 a 와 b 를 t(0~1) 비율로 섞는다. 반투명 대신 배경색과 섞어 빛 번짐을 흉내 낸다."""
+def mix(c1, c2, t):
+    """두 색상을 t(0~1) 비율로 보간 블렌딩 (빛 번짐/글로우 시뮬레이션)."""
     t = max(0.0, min(1.0, t))
-    ra, rb = hex2rgb(a), hex2rgb(b)
-    return "#%02x%02x%02x" % tuple(int(x + (y - x) * t) for x, y in zip(ra, rb))
+    r1, g1, b1 = hex2rgb(c1)
+    r2, g2, b2 = hex2rgb(c2)
+    return "#%02x%02x%02x" % (
+        int(r1 + (r2 - r1) * t),
+        int(g1 + (g2 - g1) * t),
+        int(b1 + (b2 - b1) * t)
+    )
 
 
-root = tk.Tk()
-root.withdraw()
-root.overrideredirect(True)          # 제목 표시줄 없는 창
-root.attributes("-topmost", True)
-root.configure(bg=BG)
+# 64개의 성좌/에테르 파티클 초기화
+PARTICLES = []
+for _ in range(64):
+    PARTICLES.append({
+        "angle": random.uniform(0, math.pi * 2),
+        "dist": random.uniform(30, 95),
+        "speed": random.uniform(0.6, 1.8) * random.choice([-1, 1]),
+        "size": random.uniform(1.0, 2.2),
+        "phase": random.uniform(0, math.pi * 2),
+    })
 
-canvas = tk.Canvas(root, width=WIDTH, height=HUD_H, bg=BG, highlightthickness=0)
-canvas.pack()
-title = tk.Label(root, fg="#9fb3c8", bg=BG, anchor="w")
-title.pack(fill="x")
-body = tk.Label(root, fg="#eef3f8", bg=BG, justify="left", anchor="w")
-
-
-def apply_layout():
-    """settings.json 의 hud 값(center 기본 / corner)에 맞춰 크기를 정한다. 부를 때마다 다시 읽는다."""
-    global WIDTH, HUD_H, Z, WHERE
-    where = "center"
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            where = json.load(f).get("hud", "center")
-    except Exception:
-        pass
-    if where not in LAYOUTS:
-        where = "center"
-    if where == WHERE and LAID_OUT[0]:
-        return
-    LAID_OUT[0] = True
-    WHERE, Z = where, LAYOUTS[where]
-    WIDTH, HUD_H = int(BASE_W * Z), int(BASE_H * Z)
-    pad = int(16 * Z)
-    canvas.config(width=WIDTH, height=HUD_H)
-    title.config(font=(FONT, int(11 * Z), "bold"), padx=pad)
-    body.config(font=(FONT, int(11 * Z)), padx=pad, pady=int(10 * Z), wraplength=WIDTH - 2 * pad)
-
+# 전역 상태 머신
 S = {
     "mode": "listen", "color": MODES["listen"][0], "speed": 1.0,
     "angle": 0.0, "level": 0.0, "target_level": 0.0,
-    "levels": [0.0] * 14, "born": 0.0, "alpha": 0.0, "fade_to": 0.0,
-    "visible": False, "hide_job": None,
+    "waveform": [0.0] * 24, "born": 0.0, "shock_born": -1.0,
+    "alpha": 0.0, "fade_to": 0.0, "visible": False, "hide_job": None,
+    "scale": 1.0, "where": "center", "w": BASE_W, "h": 220,
+    "title_text": "", "body_full": "", "body_shown": "",
+    "type_idx": 0, "type_last": 0.0, "error_flicker": 0.0,
 }
+
+# Tkinter 윈도우 구성
+root = tk.Tk()
+root.withdraw()
+root.overrideredirect(True)
+root.attributes("-topmost", True)
+root.configure(bg=CHROMA)
+if sys.platform == "win32":
+    try:
+        root.attributes("-transparentcolor", CHROMA)
+    except tk.TclError:
+        pass
+
+canvas = tk.Canvas(root, bg=CHROMA, highlightthickness=0)
+canvas.pack(fill="both", expand=True)
 
 
 def set_alpha(a):
     try:
-        root.attributes("-alpha", a)
+        root.attributes("-alpha", max(0.0, min(1.0, a)))
     except tk.TclError:
         pass
 
 
 def hide(_=None):
+    """부드럽게 마법진을 해제하며 소멸."""
     S["fade_to"] = 0.0
 
 
-for w in (root, canvas, title, body):
-    w.bind("<Button-1>", hide)
+root.bind("<Button-1>", hide)
+canvas.bind("<Button-1>", hide)
 
 
-def place():
-    root.update_idletasks()
-    h = root.winfo_reqheight()
+def apply_layout():
+    """settings.json 레이아웃 반영 (center=1.7배 화면 중앙 / corner=1.0배 우하단)."""
+    where = "center"
+    try:
+        if os.path.exists(SETTINGS_FILE):
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                where = json.load(f).get("hud", "center")
+    except Exception:
+        pass
+    S["where"] = where if where in LAYOUTS else "center"
+    S["scale"] = LAYOUTS[S["where"]]
+
+
+def relayout_window():
+    """텍스트 길이에 맞춰 창 크기와 좌표를 계산 (타이핑 중 덜컹거림 방지)."""
+    Z = S["scale"]
+    w = int(BASE_W * Z)
+    base_hud_h = int(222 * Z)
+    extra_h = 0
+    if S["title_text"] or S["body_full"]:
+        # 실제로 줄바꿈될 높이를 미리 재서 패널 크기를 정한다 (타자기 효과 중 덜컹거림 방지)
+        text_w = w - int(40 * Z) - int(28 * Z)
+        body_h = 0
+        if S["body_full"]:
+            probe = canvas.create_text(-5000, -5000, anchor="nw", text=S["body_full"], width=text_w,
+                                       font=(FONT, max(8, int(9.5 * Z))))
+            x1, y1, x2, y2 = canvas.bbox(probe)
+            canvas.delete(probe)
+            body_h = y2 - y1 + int(10 * Z)
+        extra_h = int(42 * Z) + body_h
+    h = base_hud_h + extra_h
+    S["w"], S["h"] = w, h
+
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    if WHERE == "center":
-        x, y = (sw - WIDTH) // 2, max(20, (sh - h) // 2 - 40)
+    if S["where"] == "center":
+        x = (sw - w) // 2
+        y = max(30, (sh - h) // 2 - int(40 * Z))
     else:
-        x, y = sw - WIDTH - 24, sh - h - 72   # 작업 표시줄 위
-    root.geometry(f"{WIDTH}x{h}+{x}+{y}")
+        x = sw - w - int(24 * Z)
+        y = sh - h - int(60 * Z)
+
+    root.geometry(f"{w}x{h}+{x}+{y}")
+    canvas.config(width=w, height=h)
 
 
-def arc(cx, cy, r, start, extent, color, width):
-    canvas.create_arc(cx - r, cy - r, cx + r, cy + r, start=start, extent=extent,
-                      style="arc", outline=color, width=width)
+def draw_poly_star(cx, cy, r, rot, color, width):
+    """신비로운 고대 헥사그램(이중 정삼각형) 소환."""
+    for offset in (0, math.pi / 3):
+        pts = []
+        for i in range(3):
+            ang = rot + offset + i * (2 * math.pi / 3)
+            pts.extend([cx + r * math.cos(ang), cy + r * math.sin(ang)])
+        canvas.create_polygon(pts, fill="", outline=color, width=width)
+
+
+def draw_rounded_panel(x1, y1, x2, y2, r, fill, outline):
+    """매끄러운 아케인 룬 텍스트 패널 렌더링."""
+    points = [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1
+    ]
+    canvas.create_polygon(points, smooth=True, fill=fill, outline=outline, width=1)
 
 
 def draw():
+    """모션 그래픽스 프레임 렌더링 (단일 캔버스 일괄 드로우)."""
     now = time.time()
-    color, mode = S["color"], S["mode"]
-    # 처음 뜰 때 작은 원에서 튀어나오듯 커진다
-    grow = min(1.0, (now - S["born"]) / 0.45)
-    scale = (0.35 + 0.65 * (1 - (1 - grow) ** 3)) * Z
-    w1, w2, w3 = max(1, round(Z)), max(2, round(2 * Z)), max(3, round(3 * Z))
-    S["level"] += (S["target_level"] - S["level"]) * 0.35
-    S["target_level"] *= 0.85              # 새 소리가 안 오면 서서히 가라앉음
-    S["angle"] = (S["angle"] + S["speed"] * 2.2) % 360
-    a, lv = S["angle"], S["level"]
-    pulse = 0.5 + 0.5 * math.sin(now * (6 if mode == "think" else 2.5))
-
     canvas.delete("all")
-    cx, cy = WIDTH / 2, 92 * Z
 
-    # 바깥 눈금 고리: 밝은 부분이 원을 따라 돈다
-    n = 72
-    r1, r2 = 78 * scale, 84 * scale
-    for i in range(n):
-        deg = i * 360 / n
-        ang = math.radians(deg)
-        d = abs((deg - a * 0.6) % 360 - 180) / 180     # 밝은 곳에서 1
-        rr = r2 + (4 * scale if i % 6 == 0 else 0)
-        canvas.create_line(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang),
-                           cx + rr * math.cos(ang), cy + rr * math.sin(ang),
-                           fill=mix(BG, color, 0.12 + 0.75 * d ** 4), width=w1)
+    Z = S["scale"]
+    cx = S["w"] / 2
+    cy = int(105 * Z)
+    color, mode = S["color"], S["mode"]
+    born_dt = now - S["born"]
 
-    # 서로 반대로 도는 고리 두 개
-    for k in range(3):
-        arc(cx, cy, 68 * scale, a + k * 120, 78, mix(BG, color, 0.9), w3)
-    for k in range(2):
-        arc(cx, cy, 57 * scale, -a * 1.4 + k * 180 + 20, 130, mix(BG, color, 0.45), w2)
-    # 받아쓰기·생각 중에는 안쪽 고리가 빠르게 돈다
-    if mode in ("think", "transcribe"):
-        for k in range(8):
-            arc(cx, cy, 47 * scale, a * 3 + k * 45, 22, mix(BG, color, 0.8), w2)
-    else:
-        arc(cx, cy, 47 * scale, 0, 359.9, mix(BG, color, 0.18), w1)
+    # 에러 모드 노이즈/글리치 효과
+    gx, gy = 0, 0
+    if mode == "error":
+        S["error_flicker"] = random.random()
+        if S["error_flicker"] > 0.4:
+            gx = random.uniform(-2.5, 2.5) * Z
+            gy = random.uniform(-1.5, 1.5) * Z
+    cx += gx
+    cy += gy
 
-    # 가운데 빛: 목소리 크기와 숨쉬기에 맞춰 커졌다 작아진다
-    core = (16 + 14 * lv + 3 * pulse) * scale
-    for i in range(7, 0, -1):
-        r = core + i * 3.2 * scale
-        canvas.create_oval(cx - r, cy - r, cx + r, cy + r, outline="",
-                           fill=mix(BG, color, 0.06 + 0.05 * (7 - i) * (0.6 + 0.4 * pulse)))
-    canvas.create_oval(cx - core, cy - core, cx + core, cy + core, outline="",
-                       fill=mix(color, "#ffffff", 0.25 + 0.3 * lv))
-    r = core * 0.45
-    canvas.create_oval(cx - r, cy - r, cx + r, cy + r, outline="", fill="#ffffff")
+    # 부드러운 상태 보간 및 호흡(Pulse) 연산
+    S["level"] += (S["target_level"] - S["level"]) * 0.35
+    S["target_level"] *= 0.82
+    S["angle"] = (S["angle"] + S["speed"] * 0.038) % (math.pi * 2)
+    lv = S["level"]
+    a = S["angle"]
+    pulse = 0.5 + 0.5 * math.sin(now * (8.0 if mode == "think" else 2.6))
 
-    # 양옆 음성 막대 (듣는 중에는 목소리를 따라, 나머지는 잔잔하게)
+    # 소멸(Fade-out) 시 마법진 축소 연출
+    disperse = max(0.0, 1.0 - S["alpha"]) if S["fade_to"] == 0.0 else 0.0
+    awake_prog = min(1.0, born_dt / 0.55)
+    portal_r = int((88 * awake_prog * (1.0 - disperse * 0.7)) * Z)
+
+    # 1. 심연의 포털 배경 디스크
+    if portal_r > 3:
+        canvas.create_oval(
+            cx - portal_r, cy - portal_r, cx + portal_r, cy + portal_r,
+            fill=PORTAL_BG, outline=mix(PORTAL_BG, color, 0.25), width=int(1.5 * Z)
+        )
+
+    # 2. 깨어남(Wake) 충격파 파동
+    shock_dt = now - S["shock_born"]
+    if 0.0 <= shock_dt < 0.6:
+        st = shock_dt / 0.6
+        shock_r = (18 + 76 * (1 - (1 - st) ** 2)) * Z
+        shock_col = mix(PORTAL_BG, color, (1.0 - st) * 0.7)
+        canvas.create_oval(
+            cx - shock_r, cy - shock_r, cx + shock_r, cy + shock_r,
+            outline=shock_col, width=max(1, int(2.5 * (1.0 - st) * Z))
+        )
+
+    # 3. 에테르 파티클 시스템 (나선 흡수 -> 궤도 선회 -> 외곽 확산)
+    for p in PARTICLES:
+        p["phase"] += 0.04
+        if mode == "wake" and born_dt < 0.5:
+            # 외부에서 코어로 빨려 들어오는 나선형 궤적
+            e = 1 - (1 - born_dt / 0.5) ** 3          # 빨려 들어오다 부드럽게 멈춤
+            p_dist = (170 + (p["dist"] - 170) * e) * Z
+            p["angle"] += 0.09 * (1 - e) + 0.01
+        elif disperse > 0.0:
+            p_dist = (p["dist"] + disperse * 90.0) * Z
+        else:
+            p["angle"] += p["speed"] * (0.015 if mode != "think" else 0.045)
+            p_dist = (p["dist"] + 4 * math.sin(p["phase"])) * Z
+
+        px = cx + p_dist * math.cos(p["angle"])
+        py = cy + p_dist * math.sin(p["angle"])
+        sz = p["size"] * Z * (0.6 + 0.4 * math.sin(p["phase"]))
+        p_col = mix(PORTAL_BG, color, min(1.0, 0.3 + 0.7 * (1.0 - disperse)))
+        canvas.create_oval(px - sz, py - sz, px + sz, py + sz, fill=p_col, outline="")
+
+    # 4. 아케인 마법진 & 룬 서클 (레이어 순차 생성)
+    if awake_prog > 0.15 and disperse < 0.9:
+        sigil_alpha = min(1.0, (awake_prog - 0.15) / 0.7) * (1.0 - disperse)
+        w_line = max(1, int(1.2 * Z))
+
+        # 외곽 눈금 링
+        r_outer = 82 * Z * awake_prog
+        for i in range(28):
+            deg = i * (2 * math.pi / 28) - a * 0.4
+            ro1 = r_outer
+            ro2 = r_outer - (5 * Z if i % 4 == 0 else 2.5 * Z)
+            col_tick = mix(PORTAL_BG, color, sigil_alpha * (0.2 + 0.6 * (i % 2)))
+            canvas.create_line(
+                cx + ro1 * math.cos(deg), cy + ro1 * math.sin(deg),
+                cx + ro2 * math.cos(deg), cy + ro2 * math.sin(deg),
+                fill=col_tick, width=w_line
+            )
+
+        # 헥사그램 인장 (Hexagram Sigil)
+        r_sigil = 58 * Z * awake_prog
+        draw_poly_star(cx, cy, r_sigil, a, mix(PORTAL_BG, color, 0.65 * sigil_alpha), w_line)
+
+        # 역회전 내측 기하학 아크
+        r_arc = 42 * Z * awake_prog
+        for k in range(3):
+            start_deg = math.degrees(-a * 1.6 + k * (2 * math.pi / 3))
+            canvas.create_arc(
+                cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc,
+                start=start_deg, extent=65, style="arc",
+                outline=mix(PORTAL_BG, color, 0.8 * sigil_alpha), width=max(1, int(1.8 * Z))
+            )
+
+    # 5. 원형 오디오 반응형 스파이크 (Circular Waveform Aura)
+    base_wave_r = (24 + 5 * pulse) * Z
     if mode in ("listen", "wake"):
-        S["levels"] = S["levels"][1:] + [lv]
+        S["waveform"] = S["waveform"][1:] + [lv]
     else:
-        S["levels"] = S["levels"][1:] + [0.08 + 0.06 * math.sin(now * 5)]
-    for side in (-1, 1):
-        for i, v in enumerate(reversed(S["levels"])):
-            x = cx + side * (102 + i * 7) * scale
-            h = (3 + 34 * v * (1 - i / 16)) * scale
-            canvas.create_line(x, cy - h, x, cy + h, fill=mix(BG, color, 0.75 - i * 0.04), width=w3)
+        S["waveform"] = S["waveform"][1:] + [0.06 + 0.05 * math.sin(now * 6)]
 
-    canvas.create_text(cx, cy + 102 * scale, text=MODES[mode][2],
-                       fill=mix(BG, color, 0.9 * grow), font=(MONO, int(10 * Z), "bold"))
+    wave_n = len(S["waveform"])
+    for i, w_val in enumerate(S["waveform"]):
+        ang_w = i * (2 * math.pi / wave_n) + a
+        h = (w_val * 32.0 + 3.0) * Z
+        canvas.create_line(
+            cx + base_wave_r * math.cos(ang_w),
+            cy + base_wave_r * math.sin(ang_w),
+            cx + (base_wave_r + h) * math.cos(ang_w),
+            cy + (base_wave_r + h) * math.sin(ang_w),
+            fill=mix(PORTAL_BG, color, 0.4 + 0.6 * min(1.0, w_val * 2.5)),
+            width=max(1, int(1.6 * Z))
+        )
+
+    # 6. 마나 코어 (중심핵 점화 & 글로우)
+    core_r = (14 + 10 * lv + 3 * pulse) * Z * awake_prog
+    for i in range(4, 0, -1):
+        glow_r = core_r + i * 4.5 * Z
+        glow_c = mix(PORTAL_BG, color, (0.12 * (5 - i)) * (0.6 + 0.4 * pulse))
+        canvas.create_oval(cx - glow_r, cy - glow_r, cx + glow_r, cy + glow_r, fill=glow_c, outline="")
+    canvas.create_oval(cx - core_r, cy - core_r, cx + core_r, cy + core_r,
+                       fill=mix(color, "#ffffff", 0.35 + 0.5 * lv), outline="")
+    # 코어 중심 백색 발광점
+    c_inner = core_r * 0.45
+    canvas.create_oval(cx - c_inner, cy - c_inner, cx + c_inner, cy + c_inner, fill="#ffffff", outline="")
+
+    # 7. 상태 식별 텍스트 (모드 룬 폰트)
+    canvas.create_text(
+        cx, cy + int(96 * Z), text=MODES[mode][2],
+        fill=mix(PORTAL_BG, color, 0.85 * awake_prog), font=(MONO, max(8, int(9.5 * Z)), "bold")
+    )
+
+    # 8. 대화/응답 텍스트 패널 (타자기 효과 & 어두운 룬 카드)
+    if S["title_text"] or S["body_full"]:
+        # 타자기 효과 갱신 (~45 chars/sec)
+        if len(S["body_shown"]) < len(S["body_full"]):
+            S["type_idx"] = min(len(S["body_full"]), S["type_idx"] + (now - S["type_last"]) * 45)
+            S["body_shown"] = S["body_full"][:int(S["type_idx"])]
+            S["type_last"] = now
+
+        px1 = int(20 * Z)
+        px2 = S["w"] - px1
+        py1 = int(216 * Z)
+        py2 = S["h"] - int(12 * Z)
+        if py2 > py1 + 20:
+            draw_rounded_panel(px1, py1, px2, py2, int(8 * Z), PANEL_BG, mix(PORTAL_BG, color, 0.35))
+            # 타이틀
+            if S["title_text"]:
+                canvas.create_text(
+                    px1 + int(14 * Z), py1 + int(14 * Z), anchor="w",
+                    text=S["title_text"], fill=mix("#ffffff", color, 0.4),
+                    font=(FONT, max(9, int(10.5 * Z)), "bold")
+                )
+            # 본문 텍스트 (타자기 점진 출력)
+            body_y = py1 + int(28 * Z) if S["title_text"] else py1 + int(14 * Z)
+            canvas.create_text(
+                px1 + int(14 * Z), body_y, anchor="nw",
+                text=S["body_shown"], fill="#dae6f2",
+                width=px2 - px1 - int(28 * Z),
+                font=(FONT, max(8, int(9.5 * Z)))
+            )
 
 
 def apply_message(m):
+    """자비스 메시지 수신 시 비주얼 상태 갱신."""
     mode = m.get("mode") or S["mode"]
     if mode not in MODES:
         mode = "answer"
     color, speed, _ = MODES[mode]
+
+    # 각성(Wake) 이벤트 발생 시 마법진 재소환
     if not S["visible"] or mode == "wake":
         S["born"] = time.time()
+        S["shock_born"] = time.time() + 0.42
         apply_layout()
+
     S["mode"], S["color"], S["speed"] = mode, color, speed
-    title.config(text=m.get("title", ""), fg=mix(BG, color, 0.85))
-    text = m.get("body", "")
-    body.config(text=text)
-    if text:
-        body.pack(fill="x")
-    else:
-        body.pack_forget()
-    place()
+    S["title_text"] = m.get("title", "")
+    new_body = m.get("body", "")
+
+    # 새로운 본문이면 타자기 상태 리셋
+    if new_body != S["body_full"]:
+        S["body_full"] = new_body
+        S["body_shown"] = ""
+        S["type_idx"] = 0
+        S["type_last"] = time.time()
+
+    relayout_window()
+
     if not S["visible"]:
         S["alpha"] = 0.0
         set_alpha(0.0)
         root.deiconify()
         S["visible"] = True
+
     root.lift()
-    S["fade_to"] = 0.94
+    S["fade_to"] = 0.96
+
     if S["hide_job"]:
         root.after_cancel(S["hide_job"])
         S["hide_job"] = None
@@ -232,6 +406,7 @@ def apply_message(m):
 
 
 def tick():
+    """메인 루프: 메시지 큐 소비 및 30fps 애니메이션 구동."""
     try:
         while True:
             m = msgs.get_nowait()
@@ -244,18 +419,22 @@ def tick():
                 apply_message(m)
     except queue.Empty:
         pass
+
     if S["visible"]:
-        # 부드럽게 나타나고 사라지기
-        S["alpha"] += (S["fade_to"] - S["alpha"]) * 0.25
+        # 페이드 인 / 아웃 감쇠 보간
+        S["alpha"] += (S["fade_to"] - S["alpha"]) * 0.22
         set_alpha(S["alpha"])
-        if S["fade_to"] == 0.0 and S["alpha"] < 0.03:
+        if S["fade_to"] == 0.0 and S["alpha"] < 0.02:
             root.withdraw()
             S["visible"] = False
         else:
             draw()
+
     root.after(FPS_MS, tick)
 
 
+# 진입점
+apply_layout()
 threading.Thread(target=reader, daemon=True).start()
 root.after(FPS_MS, tick)
 root.mainloop()
