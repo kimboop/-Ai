@@ -23,6 +23,7 @@ SAMPLE_RATE = 16000          # openWakeWord는 16kHz 모노 16bit 입력을 기�
 CHUNK = 1280                 # 80ms 단위로 모델에 넣음
 THRESHOLD = 0.5              # 이 점수 이상이면 '헤이 자비스'로 판단 (낮을수록 잘 반응, 높을수록 덜 반응)
 COOLDOWN_SEC = 2.0           # 한 번 대답한 뒤 중복 반응 방지
+ON_WAKE = None               # 'Yes, sir' 다음에 할 일 (assistant.handle_wake). None이면 대답만.
 
 
 def load_model():
@@ -154,7 +155,13 @@ def run_microphone(model, device=None, show_meter=True):
             if rate != SAMPLE_RATE:
                 audio = resample_poly(audio.astype(np.float32), SAMPLE_RATE // g, rate // g)
                 audio = np.clip(audio, -32768, 32767).astype(np.int16)
-            detect(model, audio[:CHUNK], state)
+            if detect(model, audio[:CHUNK], state) and ON_WAKE:
+                try:
+                    ON_WAKE(stream, rate, block)   # 질문 녹음 → 받아쓰기 → Claude → 화면 표시
+                except Exception as e:
+                    print(f"\n(질문 처리 중 오류: {e})")
+                model.reset()
+                state["last"] = time.time()        # 방금 대화 직후 바로 다시 반응하지 않게
             if show_meter and time.time() - last_print > 0.5:
                 bar = "#" * min(20, level * 20 // 8000)
                 print(f"\r음량 [{bar:<20}] 최고점수 {state['peak']:.2f}   ", end="", flush=True)
@@ -329,6 +336,10 @@ def main():
                    help="모든 마이크를 차례로 시험해 소리가 들어오는 번호 찾기")
     p.add_argument("--device-name", default=None,
                    help="마이크 이름 일부로 고르기 (예: Hands-Free). 블루투스 재연결로 번호가 바뀌어도 찾음")
+    p.add_argument("--setup", action="store_true",
+                   help="Claude 설치·로그인 확인 + 음성 인식 모델 내려받기 (처음 한 번)")
+    p.add_argument("--no-assistant", action="store_true",
+                   help="질문·대답 없이 'Yes, sir' 만 하기")
     p.add_argument("--quiet", action="store_true", help="음량/점수 표시 끄기")
     args = p.parse_args()
     globals()["THRESHOLD"] = args.threshold
@@ -345,12 +356,24 @@ def main():
     if args.mic_test:
         mic_test()
         return
+    if args.setup:
+        import assistant
+        sys.exit(0 if assistant.setup() else 1)
     model = load_model()
     if args.test:
         sys.exit(0 if run_test_file(model, args.test) else 1)
     if not single_instance_lock():
         print("자비스가 이미 실행 중입니다 (백그라운드 포함). 하나만 실행됩니다.")
         sys.exit(0)
+    if not args.no_assistant:
+        global ON_WAKE
+        try:
+            import assistant
+            assistant.load_whisper_async()       # 첫 질문이 느리지 않게 미리 불러 두기
+            ON_WAKE = assistant.handle_wake
+            print("질문 모드: 'Yes, sir' 다음에 질문하면 Claude가 짧게 답해 화면에 보여 줍니다.")
+        except Exception as e:
+            print(f"(질문 모드를 켤 수 없어 'Yes, sir'만 합니다: {e})")
     listen_forever(model, args.device, args.device_name, not args.quiet)
 
 if __name__ == "__main__":

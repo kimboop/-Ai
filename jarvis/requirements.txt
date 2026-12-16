@@ -9,3 +9,4 @@ sounddevice
 soundfile
 pyttsx3
 edge-tts
+faster-whisper

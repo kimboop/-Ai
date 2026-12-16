@@ -1,4 +1,4 @@
-# 헤이 자비스 → "Yes, sir"
+# 헤이 자비스 → "Yes, sir" → 질문하면 Claude가 짧게 대답
 
 "헤이 자비스(Hey Jarvis)"라고 부르면 `yes_sir.wav`를 틀어 대답합니다.
 `yes_sir.wav`가 없으면 컴퓨터 기본 영어 목소리로 "Yes, sir"라고 말합니다.
@@ -36,6 +36,17 @@ python hey_jarvis.py
 - 내 목소리 파일을 쓰려면 `yes_sir.wav`를 이 폴더에 넣으세요.
 - 민감도 조절: 기본 감지 기준은 0.5입니다. 불러도 잘 못 알아들으면 내리고(예: `--threshold 0.4`), 엉뚱한 소리에 자주 반응하면 올리세요(예: `--threshold 0.7`).
 - 마이크 없이 테스트: `python hey_jarvis.py --test 녹음파일.wav`
+
+## 질문하기 (Claude가 대답)
+
+"Hey Jarvis" → "Yes, sir" 다음에 **한국어로 질문**하면:
+1. 말이 끝나고 1.2초 조용해지면 녹음을 멈추고, faster-whisper(`small` 모델)로 받아 적습니다.
+2. `claude -p`로 물어보고, 두세 문장짜리 짧은 답을 **화면 오른쪽 아래 창**에 25초 동안 보여 줍니다 (클릭하면 닫힘).
+
+- 준비(처음 한 번): `python hey_jarvis.py --setup` — claude가 없으면 공식 설치 스크립트로 설치, 로그인이 안 돼 있으면 `claude auth login`으로 로그인 창을 띄우고, 음성 인식 모델(약 500MB)을 내려받습니다. `autostart_on_windows.bat`이 이 단계를 자동으로 실행합니다.
+- 질문 없이 "Yes, sir"만 하려면: `--no-assistant`
+- 받아쓰기가 부정확하면 더 큰 모델: 환경변수 `JARVIS_WHISPER_MODEL=medium` (느려짐)
+- Claude는 이 레포 밖의 `~/.jarvis` 폴더에서 도구 없이(답만) 실행됩니다.
 
 ## 대답 목소리를 자연스럽게 바꾸기
 

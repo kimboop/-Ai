@@ -19,6 +19,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '설치 실패 (위 메시지를 복사해서 보내 주세요)' }
     if (-not (Test-Path -LiteralPath $venvPyw)) { throw "pythonw.exe 가 없습니다: $venvPyw" }
 
+    # Claude 설치·로그인 확인 + 음성 인식 모델 내려받기 (로그인 창이 뜨면 브라우저에서 로그인)
+    Write-Host ''
+    Write-Host '=== 질문 기능 준비 (Claude 설치/로그인, 음성 인식 모델) ==='
+    & $venvPy hey_jarvis.py --setup
+    if ($LASTEXITCODE -ne 0) { throw '질문 기능 준비 실패 (위 메시지를 복사해서 보내 주세요)' }
+
     # 이미 켜져 있는 자비스는 끄고 새로 켠다 (두 번 대답 방지)
     Get-CimInstance Win32_Process |
         Where-Object { $_.Name -like 'python*.exe' -and $_.CommandLine -like '*hey_jarvis.py*' } |
@@ -36,7 +42,8 @@ try {
     Start-Process -FilePath $venvPyw -ArgumentList $jarvisArgs -WorkingDirectory $PSScriptRoot
     Write-Host ''
     Write-Host '완료! 지금부터 창 없이 항상 듣고 있습니다. 컴퓨터를 켤 때도 자동으로 켜집니다.' -ForegroundColor Green
-    Write-Host '"Hey Jarvis" 라고 불러 보세요. (처음 켜질 때 5~10초 걸릴 수 있습니다)'
+    Write-Host '"Hey Jarvis" → "Yes, sir" 다음에 한국어로 질문하면, 화면 오른쪽 아래에 짧은 답이 뜹니다.'
+    Write-Host '(처음 켜질 때 10~20초 걸릴 수 있습니다)'
     Write-Host '끄고 싶으면 autostart_off_windows.bat 을 더블클릭하세요.'
     Write-Host "기록(문제 생겼을 때 확인용): $(Join-Path $PSScriptRoot 'jarvis.log')"
 } catch {
